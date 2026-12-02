@@ -1,46 +1,34 @@
 import { NativeToolExecutor } from '@deepseek-ai/dsh-tool-executor-native'
-import { ALLOWED_NAMES, READ_NAMES, WRITE_NAMES, requestViolation } from './policy.mjs'
+import { ALLOWED_NAMES, READ_NAMES, requestViolation } from './policy.mjs'
 
 export const name = 'local-lite-policy'
 export const inject = ['localLiteController', 'tools', 'commands']
 
 /**
  * Preset half. The tools themselves are DSH's built-in `dsh-tool-fs` and
- * `dsh-tool-fs-search`; this plugin only narrows what reaches the model:
+ * `dsh-tool-fs-search`; this plugin only narrows what reaches the model.
  *
- * - captures the exact built-in definitions at Agent creation;
- * - hides `edit`/`write` with a scoped tool restriction while writes are off;
- * - filters every request through a native executor allowlist and records a
- *   request-series reset when the visible set changes.
+ * At Agent creation it captures the exact built-in definitions, then registers
+ * each one again in the Agent's own scope with a `when` condition bound to the
+ * Host write state. Scoped registrations shadow the inherited built-ins, so the
+ * per-step admission set — and therefore the request — contains `edit`/`write`
+ * only while writes are switched on. Execution still runs the original built-in
+ * implementation: the captured object is registered unchanged.
  */
 export function apply(ctx) {
   const control = ctx.localLiteController
-  const restrictions = new WeakMap()
 
-  /** Keep the scoped restriction in sync with the Host write state. */
-  const gate = (agent, enabled) => {
-    const existing = restrictions.get(agent)
-    if (enabled) {
-      existing?.()
-      restrictions.delete(agent)
-      return
-    }
-    if (existing) return
-    try {
-      restrictions.set(agent, agent.ctx.tools.restrict({ deny: [...WRITE_NAMES] }))
-    } catch (error) {
-      // The Host's request gate still refuses a wider declaration; a missing
-      // restriction only means the UI and the schema view disagree briefly.
-      ctx.logger?.warn?.(`local-lite: cannot restrict write tools: ${error?.message ?? error}`)
-    }
-  }
-
-  const bind = (agent) => {
+  const ownDefinitions = (agent) => {
     const definitions = []
     for (const name of ALLOWED_NAMES) {
       const definition = ctx.tools.get(name, agent)
       if (definition !== undefined) definitions.push(definition)
     }
+    return definitions
+  }
+
+  const bind = (agent) => {
+    const definitions = ownDefinitions(agent)
     const missing = READ_NAMES.filter((name) => !definitions.some((d) => d.name === name))
     if (missing.length > 0) {
       // Keep the session usable: the executor refuses the first request with a
@@ -49,13 +37,15 @@ export function apply(ctx) {
       return
     }
     const dispose = control.bind(agent, definitions)
-    agent.ctx.effect(() => () => { dispose(); restrictions.delete(agent) })
-    gate(agent, false)
+    agent.ctx.effect(() => dispose)
+    for (const definition of definitions) {
+      agent.ctx.tools.register(definition, {
+        when: ({ agent: scopeAgent }) => control.allows(definition, scopeAgent),
+      })
+    }
   }
 
   ctx.on('agent/created', ({ agent }) => { bind(agent) })
-  ctx.on('agent/disposed', ({ agent }) => { restrictions.delete(agent) })
-  ctx.effect(() => control.onChange((agent, enabled) => gate(agent, enabled)))
 
   const native = new NativeToolExecutor(ctx)
   ctx.tools.setExecutor({
