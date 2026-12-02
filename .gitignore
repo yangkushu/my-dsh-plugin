@@ -1,0 +1,17 @@
+# Dependencies and local caches
+node_modules/
+.DS_Store
+.dsh/
+.agent-teams/
+
+# Local configuration, credentials, and logs
+.env
+.env.*
+!.env.example
+.envrc
+.npmrc
+*.pem
+*.key
+*.p12
+*.log
+logs/
