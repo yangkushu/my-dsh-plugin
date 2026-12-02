@@ -23,20 +23,18 @@
 
 **限制**：这是安装态行为；本仓库尚未在 Desktop 中验证。
 
-### Host 半：需要一次重组触发
+### Host 半：本机实测需要重启
 
-Host 代码（`index.js`、`preset.js`、`policy.mjs`）是普通 ESM，没有构建步骤。两份宿主文档的说法并不完全一致：
+2026-12-02 在 Desktop（0.2.2-rc.1）实测：通过 `plugin_manager` 对 bundle 或单个行启用/停用，均返回
+`restart-required`，`restartReason: unmanaged-plugin`。即使只是禁用 `local-lite-host` 这一行也一样。
 
-- `@deepseek-ai/dsh-hmr`：profile 重组时比较已加载文件（含链接包的**真实目标**），变化即替换模块并重启相关 Loader 行，不需要重启。
-- `@deepseek-ai/dsh-plugin-manager`：链接安装的包「代码变更后需要重建并重启」。
+`dsh-app-boot` 的判定条件是「受影响条目数少于先前运行的条目数」（`entries.length < running.length`）：
+正在运行的条目里有无法由 Loader 条目重建的部分。Agent 预设实例属于运行期创建、不在管理器发现范围内，
+因此**本 bundle 的 Host 代码或预设声明改动，目前必须重启 Desktop 才生效**。`dsh-hmr` 文档所说
+「链接包在重组时替换已变化文件」在本机没有绕过这个判定。
 
-两者尚未在本机实测统一，因此按保守流程操作：
-
-1. 先触发一次重组：在 Plugins 页面对本 bundle 启用/停用/重装，或修改 profile patch。
-2. 若管理端报告 `restart-required`，或行为没有变化，再重启 Desktop。
-3. 以实测结果为准，验证后再更新本节。
-
-`preset` 声明变化同样在重组时生效，但**已有会话保留启动时的预设版本**——验证请用新会话。
+后续可尝试：给 `hmr` 行配置源码监视根（见下节），验证文件监听触发的模块替换能否绕开该判定；
+在验证成功之前，不要把「改完即生效」当作既定行为。
 
 ### 可选：保存即重组
 
