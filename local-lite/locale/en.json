@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Local lite",
+    "description": "A lightweight agent preset for local models. It reads and searches workspace files by default; users can allow writes for the current session view."
+  }
+}

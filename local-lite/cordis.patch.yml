@@ -1,0 +1,44 @@
+- insert:
+    - id: local-lite-host
+      name: '@local/dsh-local-lite'
+    - id: preset-local-lite
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: local-lite
+        name: 本地轻量
+        description: 面向本地小模型，使用短系统提示词，默认只读，可按会话开启写入。
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: 你是一个本地助手。用用户的语言简洁回答。优先使用用户提供的信息；只有需要确认事实时，才读取或搜索相关文件。证据不足就说明不确定，不要编造。
+              complete: true
+              includeRuntimeContext: false
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: false
+              write: true
+              edit: true
+              applyPatch: false
+              readLimit: 100
+              readMaxLineLength: 320
+              readMaxBytes: 4096
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+              globMaxResults: 50
+              grepMaxMatches: 16
+              grepMaxLineBytes: 192
+          - id: local-lite-policy
+            name: '@local/dsh-local-lite/preset'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
