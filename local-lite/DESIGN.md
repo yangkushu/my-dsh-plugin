@@ -1,6 +1,6 @@
 # 本地轻量（`local-lite`）设计记录
 
-**状态：** 已实现，尚未安装或实测；实现说明见 [README.md](README.md)，开发方式见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+**状态：** 已实现并已 link 安装到 Desktop，尚未用模型实测；实现说明见 [README.md](README.md)，开发方式见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ## 目标
 

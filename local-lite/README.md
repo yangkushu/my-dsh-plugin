@@ -54,6 +54,8 @@ plugin_manager install_bundle target=<本目录绝对路径>
 node --test
 ```
 
-## 尚未验证
+## 验证状态
 
-代码尚未安装到 Desktop，也未用任何模型实测。下列内容需要安装后确认：新会话可选到预设、实际请求的工具列表、关 → 开 → 关注释、首轮输入 Token、Client 界面热加载。
+已通过 `plugin_manager` 以 `link` 方式安装到 Desktop 的 `desktop` profile：bundle 已启用，`local-lite-host` 与 `preset-local-lite` 两行均为 active，profile 依赖与软链已写入。
+
+尚未用任何模型实测。仍需确认：新会话中可选到预设、实际请求的工具列表、关 → 开 → 关注释、首轮输入 Token、Client 界面热加载。
