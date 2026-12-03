@@ -1,7 +1,8 @@
 import { Service } from '@deepseek-ai/cordis'
 import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { projectToolSchema } from '@deepseek-ai/dsh-tools'
-import { PRESET, WRITE_COMMAND, allowsName, createWriteState, requestViolation } from './policy.mjs'
+import { ALLOWED_NAMES, PRESET, READ_NAMES, WRITE_COMMAND, allowsName, createWriteState, requestViolation } from './policy.mjs'
 
 function refused(reason) {
   return (async function* () {
@@ -20,8 +21,8 @@ function refused(reason) {
 
 /**
  * Host half: owns per-Agent write authority, the single global `llm/stream`
- * gate, and the execution guard. The preset half captures the built-in tools
- * this Agent may use and hides `edit`/`write` while writes are off.
+ * gate, and the execution guard. One Host reconciles tool registrations across
+ * all retained preset revisions, so two preset instances cannot bind one Agent.
  */
 export default class LocalLiteController extends Service {
   static inject = ['agents', 'agentPresets', 'commands', 'llm', 'sandboxPolicy', 'sessions', 'tools']
@@ -30,8 +31,8 @@ export default class LocalLiteController extends Service {
     super(ctx, 'localLiteController')
     // Plain properties: Cordis may hand callers a traced proxy, and private
     // `#fields` do not survive that indirection.
-    this.bindings = new WeakMap()
-    this.listeners = new Set()
+    this.bindings = new Map()
+    this.reconciling = new WeakSet()
     this.live = true
     this.state = createWriteState(
       (agent) => this.isLocal(agent),
@@ -39,9 +40,14 @@ export default class LocalLiteController extends Service {
     )
     ctx.effect(() => () => {
       this.live = false
-      this.listeners.clear()
+      for (const agent of this.bindings.keys()) this.unbind(agent)
     })
-    ctx.on('agent/disposed', ({ agent }) => this.state.clear(agent))
+    const sweep = () => { for (const agent of ctx.agents.list()) this.reconcile(agent) }
+    ctx.on('agent/created', ({ agent }) => this.reconcile(agent))
+    ctx.on('agent/disposed', ({ agent }) => this.unbind(agent))
+    // Recomposition of a blank Agent emits tools/change, not agent/created.
+    ctx.on('tools/change', sweep)
+    sweep()
     ctx.on('llm/stream', (options, next) => {
       if (!this.isLocalSession(options)) return next()
       const agent = options.sessionId ? ctx.agents.get(options.sessionId) : ctx.agents.currentInitiator()
@@ -76,35 +82,71 @@ export default class LocalLiteController extends Service {
     return agent ? this.isLocal(agent) : this.ctx.agentPresets.presetForSession(session) === PRESET
   }
 
-  canWrite(agent) { return this.live && this.state.enabled(agent) }
+  revisionFor(agent) {
+    if (!this.live || !this.isLocal(agent)) return undefined
+    return scopeParentOf(scopeOf(agent.ctx))
+  }
 
-  /** Record the exact built-in definitions this Agent may expose or execute. */
-  bind(agent, definitions) {
-    const map = new Map(definitions.map((definition) => [definition.name, definition]))
-    this.bindings.set(agent, map)
-    return () => { if (this.bindings.get(agent) === map) this.bindings.delete(agent) }
+  unbind(agent) {
+    const record = this.bindings.get(agent)
+    this.bindings.delete(agent)
+    this.state.clear(agent)
+    for (const dispose of record?.disposers ?? []) dispose()
+  }
+
+  reconcile(agent) {
+    // Registering and removing tools emit tools/change synchronously. Do not
+    // start another reconciliation for this Agent while its layer is partial.
+    if (!this.live || this.reconciling.has(agent)) return
+    const revision = this.revisionFor(agent)
+    if (this.bindings.get(agent)?.revision === revision) return
+    this.reconciling.add(agent)
+    try {
+      this.unbind(agent)
+      if (revision === undefined) return
+      const definitions = new Map()
+      for (const name of ALLOWED_NAMES) {
+        const definition = this.ctx.tools.get(name, agent)
+        if (definition !== undefined) definitions.set(name, definition)
+      }
+      const missing = READ_NAMES.filter((name) => !definitions.has(name))
+      if (missing.length > 0) {
+        this.ctx.logger.warn(`local-lite: missing built-in tools: ${missing.join(', ')}`)
+        return
+      }
+      const record = { revision, definitions, disposers: [] }
+      this.bindings.set(agent, record)
+      for (const definition of definitions.values()) {
+        record.disposers.push(agent.ctx.tools.register(definition, {
+          when: ({ agent: scopeAgent }) => this.allows(definition, scopeAgent),
+        }))
+      }
+    } catch (error) {
+      this.unbind(agent)
+      throw error
+    } finally {
+      this.reconciling.delete(agent)
+    }
+  }
+
+  bindingFor(agent) {
+    const record = this.bindings.get(agent)
+    return record?.revision === this.revisionFor(agent) ? record : undefined
   }
 
   /** A definition is usable only by captured identity and the current write state. */
   allows(definition, agent) {
-    if (!this.live || !definition || !this.isLocal(agent)) return false
-    const captured = this.bindings.get(agent)?.get(definition.name)
-    return captured === definition && allowsName(definition.name, this.canWrite(agent))
+    const captured = this.bindingFor(agent)?.definitions.get(definition?.name)
+    return captured !== undefined && captured === definition && allowsName(definition.name, this.state.enabled(agent))
   }
 
   definitionsFor(agent) {
-    const map = this.bindings.get(agent)
-    if (!map) return []
+    const record = this.bindingFor(agent)
+    if (!record) return []
     const writing = this.state.enabled(agent)
-    return [...map.values()]
+    return [...record.definitions.values()]
       .filter((definition) => allowsName(definition.name, writing))
       .map((definition) => projectToolSchema(definition, true))
-  }
-
-  /** Observe accepted write-state changes so the preset can update restrictions. */
-  onChange(listener) {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
   }
 
   command() {
@@ -113,14 +155,7 @@ export default class LocalLiteController extends Service {
       description: '本地轻量文件写入状态',
       input: { hint: '<open|status|on|off|close> <view-id>' },
       recordInput: false,
-      handler: (invocation) => {
-        const result = this.state.handle(invocation)
-        if (result.kind === 'success') {
-          const enabled = this.state.enabled(invocation.agent)
-          for (const listener of this.listeners) listener(invocation.agent, enabled)
-        }
-        return result
-      },
+      handler: (invocation) => this.state.handle(invocation),
     }
   }
 }

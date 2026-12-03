@@ -58,4 +58,4 @@ node --test
 
 已通过 `plugin_manager` 以 `link` 方式安装到 Desktop 的 `desktop` profile：bundle 已启用，`local-lite-host` 与 `preset-local-lite` 两行均为 active，profile 依赖与软链已写入。
 
-尚未用任何模型实测。仍需确认：新会话中可选到预设、实际请求的工具列表、关 → 开 → 关注释、首轮输入 Token、Client 界面热加载。
+已用 Desktop 随附的 DSH 工具服务做隔离验证，确认关 → 开 → 关时的工具声明为 3 → 5 → 3 项。尚未在 Desktop 界面或模型端实测：仍需确认预设可选、写入开关与实际请求一致、首轮输入 Token，以及 Client 界面热加载。

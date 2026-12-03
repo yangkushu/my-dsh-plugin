@@ -3,43 +3,78 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const dock = 'conversation.composer.dock';
+    // The left toolbar renders in both blank (hero) and regular composers.
+    const toolbar = 'conversation.input.left';
     const namespace = 'localLite.write';
     // The package locale exports are inventory metadata. The bare Client factory
     // registers its UI dictionary with the Client locale service instead.
     const dictionaries = {
       en: {
         label: 'Allow file writes',
-        readonly: 'Read-only',
-        enabled: 'Write enabled',
-        checking: 'Checking write access…',
+        readonly: 'Files read-only',
+        enabled: 'Files writable',
+        checking: 'Checking writes…',
         busy: 'Changes are unavailable while the session is busy.',
         sandbox: 'The file sandbox is read-only.',
         unavailable: 'Write status unavailable.',
         denied: 'This connection cannot manage write access.',
-        reopen: 'Reopen read-only',
+        blocked: 'Writes unavailable',
+        reopen: 'Recheck writes',
+        reopenHint: 'Reopen in read-only mode.'
       },
       zh: {
         label: '允许写入文件',
-        readonly: '只读',
-        enabled: '已允许写入',
-        checking: '正在检查写入权限…',
+        readonly: '文件只读',
+        enabled: '文件可写',
+        checking: '检查写入状态…',
         busy: '会话忙碌时无法切换。',
         sandbox: '当前文件沙箱为只读。',
         unavailable: '无法确认写入状态。',
         denied: '当前连接不能管理写入权限。',
-        reopen: '以只读模式重新打开',
+        blocked: '写入不可用',
+        reopen: '重查写入状态',
+        reopenHint: '以只读模式重新打开。'
       },
     };
-    const row = {
-      display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 8px',
-      color: 'var(--dsw-alias-label-secondary)', fontSize: '12px',
-    };
-    const button = {
-      font: 'inherit', color: 'inherit', background: 'transparent',
-      border: '1px solid var(--dsw-alias-border-l2)', borderRadius: '12px',
-      minHeight: '24px', padding: '2px 8px',
-    };
+    const css = `
+      .dsh-local-lite-write { display: inline-flex; min-width: 0; }
+      .dsh-local-lite-write__control {
+        display: inline-flex; align-items: center; gap: 5px;
+        min-width: 0; height: 28px; padding: 0 6px;
+        border: 0; border-radius: var(--dsw-radius-sm, 6px); background: transparent;
+        color: var(--dsw-alias-label-secondary); font: inherit;
+        font-size: 13px; line-height: 20px; font-weight: 500; cursor: pointer;
+      }
+      @media (hover: hover) {
+        button.dsh-local-lite-write__control:hover:not(:disabled) {
+          background: var(--dsw-alias-interactive-bg-hover);
+        }
+      }
+      .dsh-local-lite-write__control:focus-visible {
+        outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+        outline-offset: 1px;
+      }
+      .dsh-local-lite-write__control:disabled, .dsh-local-lite-write__control--blocked {
+        cursor: default; color: var(--dsw-alias-label-dimmed);
+      }
+      .dsh-local-lite-write__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .dsh-local-lite-write__track {
+        display: inline-flex; align-items: center; flex: none;
+        box-sizing: border-box; width: 22px; height: 12px; padding: 1px;
+        border: 1px solid currentColor; border-radius: 999px;
+      }
+      .dsh-local-lite-write__track::before {
+        content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor;
+      }
+      [aria-checked='true'] > .dsh-local-lite-write__track {
+        justify-content: flex-end; color: var(--dsw-alias-state-business-primary, currentColor);
+      }
+      .dsh-local-lite-write__hint {
+        position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+      }
+    `;
+    const prefix = 'dsh-local-lite-write';
+    const controlClass = `${prefix}__control`;
 
     // This id is a lifetime/correlation key, not an authentication credential.
     function newViewId() {
@@ -152,29 +187,36 @@ window.__ModuleLoader__.load({
       const { status, pending, error } = state;
       const enabled = status?.enabled;
       const sandboxDenied = !enabled && status?.writable === false;
-      const disabled = busy || pending || !status || sandboxDenied;
-      const mode = enabled === true ? t('enabled') : enabled === false ? t('readonly') : null;
-      const note = pending ? t('checking') : !status ? t('unavailable')
-        : busy ? t('busy') : sandboxDenied ? t('sandbox') : null;
-      return h('div', { style: row },
+      const retry = !status && !pending;
+      const disabled = busy || pending || sandboxDenied;
+      const mode = status ? t(enabled ? 'enabled' : 'readonly') : null;
+      const label = mode ?? t(pending ? 'checking' : 'reopen');
+      const note = pending ? t('checking') : retry ? `${t('unavailable')} ${t('reopenHint')}`
+        : sandboxDenied ? t('sandbox') : busy ? t('busy') : null;
+      const detail = [note, error].filter(Boolean).join(' · ');
+      return h('span', { className: prefix, title: detail || t('label') },
         h('button', {
-          type: 'button', disabled, style: button,
-          ...(status ? { role: 'switch', 'aria-checked': enabled } : {}),
-          'aria-describedby': statusId,
+          type: 'button', disabled, className: controlClass,
+          ...(status ? { role: 'switch', 'aria-label': t('label'), 'aria-checked': enabled } : {}),
+          'aria-describedby': detail ? statusId : undefined,
           onClick: () => {
-            if (!disabled) view.current?.toggle();
+            if (disabled) return;
+            if (retry) {
+              setState(initial);
+              reopen();
+            } else {
+              view.current?.toggle();
+            }
           },
-        }, t('label')),
-        h('span', { id: statusId, role: 'status' }, [mode, note, error].filter(Boolean).join(' · ')),
-        !status && !pending ? h('button', {
-          type: 'button', style: button,
-          onClick: () => { setState(initial); reopen(); },
-        }, t('reopen')) : null,
+        },
+        status ? h('span', { className: `${prefix}__track`, 'aria-hidden': true }) : null,
+        h('span', { className: `${prefix}__label` }, label)),
+        h('span', { className: `${prefix}__hint`, id: statusId, role: 'status' }, detail),
       );
     }
 
     return {
-      inject: ['slots', 'locale', 'remote'],
+      inject: ['slots', 'locale', 'remote', 'remote.commands'],
       apply(ctx) {
         // The framework may inject a `t` seat; otherwise bind the dictionary
         // ourselves so the row still renders if the seat is absent.
@@ -185,7 +227,7 @@ window.__ModuleLoader__.load({
           translate = (key) => dictionaries.zh[key] ?? dictionaries.en[key] ?? key;
         }
 
-        function LocalLiteDock({ sessionId, useProjection, useSession, useSessionStatus, useInput, useAccess, t }) {
+        function LocalLiteToolbar({ sessionId, useProjection, useSession, useSessionStatus, useInput, useAccess, t }) {
           const text = typeof t === 'function' ? t : translate;
           const preset = useProjection('agentPreset');
           const running = useSession((s) => s?.running === true || s?.awaitingFirstTurn === true);
@@ -198,7 +240,9 @@ window.__ModuleLoader__.load({
             || s?.phase === 'submitting' || s?.phase === 'sending');
           const allowed = useAccess('commands/execute');
           if (preset !== 'local-lite' || !sessionId || removed) return null;
-          if (allowed !== true) return h('div', { style: row, role: 'status' }, text('denied'));
+          if (allowed !== true) return h('span', {
+            className: `${controlClass} ${controlClass}--blocked`, title: text('denied'), role: 'status',
+          }, text('blocked'), h('span', { className: `${prefix}__hint` }, ` ${text('denied')}`));
           return h(WriteControl, {
             key: sessionId, ctx, sessionId, t: text,
             busy: running || statusBusy || inputBusy,
@@ -206,9 +250,15 @@ window.__ModuleLoader__.load({
         }
 
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'local-lite: write controls locale');
-        ctx.slots.inject(dock, () => ctx.slots.register({
-          name: dock, id: 'local-lite-write', locale: namespace, order: 5,
-        }, LocalLiteDock));
+        ctx.effect(() => {
+          const style = document.createElement('style');
+          style.textContent = css;
+          document.head.append(style);
+          return () => style.remove();
+        }, 'local-lite: write controls styles');
+        ctx.slots.inject(toolbar, () => ctx.slots.register({
+          name: toolbar, id: 'local-lite-write', locale: namespace, order: 5,
+        }, LocalLiteToolbar));
       },
     };
   },
