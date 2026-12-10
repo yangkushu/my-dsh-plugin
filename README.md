@@ -6,7 +6,8 @@
 
 | 插件 | 用途 | 状态 |
 | --- | --- | --- |
-| [本地轻量（`local-lite`）](local-lite/README.md) | 面向本地小模型，减少固定上下文，默认只读，支持按会话开启文件写入 | 已安装（link），待本地模型实测 |
+| [本地轻量（`local-lite`）](local-lite/README.md) | 面向本地小模型，减少固定上下文，文件只读，支持网页搜索 | 已安装（link），新版待 Desktop 验收 |
+| [本地深度搜索（`deepsearch`）](deepsearch/README.md) | 独立网页搜索预设：自动检索、按证据补搜、核对引用；本机 llama.cpp 可用严格 JSON Schema 决策 | 离线验证（含本机 llama.cpp），待安装 |
 
 ## 跨设备使用
 
