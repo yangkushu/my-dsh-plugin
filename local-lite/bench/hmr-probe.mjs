@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 
-export const inject = ['agents', 'agentPresets', 'appReady', 'hmr', 'tools']
+export const inject = ['agents', 'agentPresets', 'appReady', 'commands', 'hmr', 'tools']
 
 function onReload(ctx, signal) {
   return new Promise((resolve, reject) => {
@@ -33,6 +33,11 @@ async function probe(ctx) {
   assert.ok(search)
   const describe = () => ctx.tools.getAll(agent).map(({ name }) => name).sort()
   assert.deepEqual(describe(), ['glob', 'grep', 'read', 'web_search'])
+  assert.ok(ctx.commands.list(agent).some((command) => command.name === 'compact'),
+    'local-lite must mount the /compact command')
+  const compact = await ctx.commands.execute(agent, '/compact', [], AbortSignal.timeout(5000))
+  assert.equal(compact?.result.kind, 'success')
+  assert.match(compact.result.text, /No compactable history yet\./u)
 
   // macOS may finish FSEvents registration just after Chokidar signals ready.
   await delay(200)

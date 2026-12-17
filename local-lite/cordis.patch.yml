@@ -56,3 +56,13 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  # Local models commonly have 32K–64K windows. The global
+                  # 65,536-token headroom cannot fit a 32K window, so lower it
+                  # and cap summaries to leave room for the prompt; retain a
+                  # larger recent tail so an already-full session can compact.
+                  headroomTokens: 4096
+                  maxTokens: 2048
+                  retainRatio: 0.25
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'

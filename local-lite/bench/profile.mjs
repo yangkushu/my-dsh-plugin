@@ -18,6 +18,7 @@ const disabled = [
   'skill-filesystem', 'tool-skill', 'tool-goal', 'tool-todo', 'tool-subagent',
   'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow', 'tool-web',
   'web-search-deepseek', 'web-deepseek-api', 'web-fetch-http', 'command-feedback',
+  'compaction-basic', 'command-compact',
 ]
 
 export function makePatch({ hook, model, litePatch, writable, endpoint = ollama }) {
