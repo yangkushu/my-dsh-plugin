@@ -18,4 +18,4 @@ registerHooks({ resolve(specifier, context, next) {
   }
 } })
 const { runDesktopCli } = await import(pathToFileURL(join(runtime, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')))
-await runDesktopCli(runtime, join(resources, 'runtime'))
+await runDesktopCli(join(resources, 'runtime'))

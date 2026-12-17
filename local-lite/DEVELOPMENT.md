@@ -5,12 +5,12 @@
 | 文件 | 作用 |
 | --- | --- |
 | `cordis.patch.yml` | 挂载 Host、预设、内置工具和压缩组 |
-| `index.js` | Host 策略：按预设修订绑定工具，控制工具呈现、请求声明、历史重放和实际执行 |
+| `index.js` | Host 策略：捕获步骤工具声明，校验模型请求、历史重放和实际执行 |
 | `policy.mjs` | 仅由 Host 加载的工具白名单和请求声明校验 |
-| `preset.js` | 薄适配层；每次调用都转发给当前 Host 服务，不导入本地策略模块 |
+| `preset.js` | 薄适配层：安装按白名单过滤的 native 工具根，并转发策略调用；不导入本地策略模块 |
 | `locale/*.json`、`icon.svg` | 插件清单的显示信息 |
 
-搜索复用 `@deepseek-ai/dsh-tool-web`。不要把 `web_search` 重新注册到 Agent 作用域，否则会覆盖 DSH 自己的凭据检查条件。文件工具沿用 `@deepseek-ai/dsh-tool-fs` 和 `@deepseek-ai/dsh-tool-fs-search` 的实现。
+搜索复用 `@deepseek-ai/dsh-tool-web`。不要把 `web_search` 重新注册到 Agent 作用域，否则会覆盖 DSH 自己的凭据检查条件。文件工具沿用 `@deepseek-ai/dsh-tool-fs` 和 `@deepseek-ai/dsh-tool-fs-search` 的实现。预设作用域的 `setRoot()` 使用过滤后的 native 根，仅暴露白名单工具，并拒绝同名替换定义。
 
 ## 安装与重载
 
@@ -31,7 +31,7 @@ plugin_manager install_bundle target=<本目录绝对路径>
 首次迁移薄适配层后重启一次 Desktop，确保加载新适配层和监听器。之后在会话空闲时保存 `index.js` 或 `policy.mjs`，DSH 会重新加载 Host，现有预设的适配层会调用新的服务。可从 Host 日志确认 `reload plugin`。回滚监听：从 profile patch 删除这个目录。
 
 - **改预设参数**（提示词、工具上限等）：在 Desktop profile patch 按 `preset-local-lite` 覆盖。配置重组后用新会话测试，已有 Agent 保留原预设修订。
-- **改适配层或 bundle 声明**：`preset.js`、插件包自身的 `cordis.patch.yml`、`package.json` 不属于这条日常源码热更路径；需要时重启，不要用 `hmr.root` 兜底。
+- **改适配层或 bundle 声明**：`preset.js`、插件包自身的 `cordis.patch.yml`、`package.json`（含 `engines.dsh`）不属于这条日常源码热更路径；需要时重启，不要用 `hmr.root` 兜底。
 
 ## 测试
 
@@ -41,7 +41,7 @@ plugin_manager install_bundle target=<本目录绝对路径>
 node --test
 ```
 
-离线单测覆盖工具声明、执行守卫、搜索可用性变化导致的旧声明清理，以及预设修订切换。需要 Node.js 22.15+，不启动 Desktop 或发送模型请求。
+离线单测覆盖工具声明、执行守卫、同名定义替换、搜索可用性变化导致的旧声明清理，以及预设切换。需要 Node.js 24.22.3+ 或 26.13.1+（与 DSH 0.3.0 一致），不启动 Desktop 或发送模型请求。
 
 在仓库根目录运行：
 

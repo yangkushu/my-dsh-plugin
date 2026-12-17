@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { decisionSchema, eligibleEvidence, formatCandidates, formatEvidence, nextQueries, questionFrom, readDecision, searchBudget, sourceRecords } from './research.mjs'
-import { llamaEndpoint } from './llama.mjs'
+import { decisionTool, eligibleEvidence, formatCandidates, formatEvidence, nextQueries, questionFrom, readDecision, searchBudget, sourceRecords } from './research.mjs'
 
 const user = (...content) => ({ role: 'user', source: { kind: 'user' }, content })
 const text = (value) => ({ type: 'text', text: value })
@@ -39,6 +38,11 @@ test('accepts only eligible source IDs and renders the original excerpt', () => 
   }
   assert.equal(readDecision(draft('R1S2'), sources, '查询预览版历史设置').kind, 'supported')
   assert.deepEqual(readDecision('{"status":"insufficient"}', sources, '问题'), { kind: 'insufficient' })
+  assert.deepEqual(readDecision('说明在前。\n```json\n{"status":"insufficient"}\n```\n说明在后。', sources, '问题'),
+    { kind: 'insufficient' })
+  assert.deepEqual(readDecision('结论：{"status":"supported","evidence":["R1S1"]} 以上。', sources, '当前正式版'),
+    { kind: 'supported', evidence: [{ url, quote: `文档说明。 ${quote}` }] })
+  assert.deepEqual(readDecision('{"status":"insufficient","note":"extra"}', sources, '问题'), { kind: 'insufficient' })
   assert.deepEqual(readDecision('{"status":"continue","queries":["official spec","release notes"]}', [], '问题'), {
     kind: 'continue', queries: ['official spec', 'release notes'],
   })
@@ -74,22 +78,17 @@ test('budgets the whole investigation and rejects repeated or invalid searches',
   assert.deepEqual(nextQueries(['different'], full), [])
 })
 
-test('local decision routes and JSON Schema stay within validated bounds', () => {
-  assert.equal(llamaEndpoint('http://127.0.0.1:8081/v1/chat/completions').hostname, '127.0.0.1')
-  assert.equal(llamaEndpoint('http://[::1]:8081/v1/chat/completions').port, '8081')
-  for (const bad of ['http://localhost:8081/v1/chat/completions', 'https://127.0.0.1:8081/v1/chat/completions',
-    'http://example.com/v1/chat/completions', 'http://127.0.0.1:8081/v1/chat']) {
-    assert.throws(() => llamaEndpoint(bad), /endpoint/u, bad)
-  }
-  const schema = decisionSchema([url, older], 2)
-  assert.deepEqual(schema.oneOf.map((variant) => variant.properties.status.const), ['insufficient', 'supported', 'continue'])
-  assert.deepEqual(schema.oneOf[1].properties.evidence.items.enum, [url, older])
-  assert.equal(schema.oneOf[2].properties.queries.maxItems, 2)
-  assert.equal(decisionSchema([], 0).properties.status.const, 'insufficient')
-  assert.equal(decisionSchema([url], 0).oneOf.length, 2)
+test('the decision tool carries only currently available statuses and bounds', () => {
+  const tool = decisionTool([url, older], 2)
+  assert.equal(tool.name, 'submit_decision')
+  assert.deepEqual(tool.parameters.required, ['status'])
+  assert.deepEqual(tool.parameters.properties.status.enum, ['insufficient', 'supported', 'continue'])
+  assert.deepEqual(tool.parameters.properties.evidence.items.enum, [url, older])
+  assert.equal(tool.parameters.properties.queries.maxItems, 2)
+  assert.equal(decisionTool([], 0).parameters.properties.status.enum.join(), 'insufficient')
+  assert.equal('evidence' in decisionTool([], 0).parameters.properties, false)
   assert.deepEqual(eligibleEvidence(sources, '查询当前正式版').map(({ id }) => id), ['R1S1'])
   assert.deepEqual(eligibleEvidence(sources, '查询预览版历史设置').map(({ id }) => id), ['R1S1', 'R1S2'])
-  assert.deepEqual(eligibleEvidence([{ id: 'R1S1', title: '正式版规格', excerpt: quote }], '查询当前正式版').map(({ id }) => id), ['R1S1'])
 })
 
 test('displays quotes as inert prose and constructs citations itself', () => {

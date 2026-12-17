@@ -1,4 +1,4 @@
-// Bridge for the bundled Desktop 0.2.2-rc.1 CLI: the isolated profile's
+// Bridge for the bundled Desktop 0.3.0-rc.2 CLI: the isolated profile's
 // loader can miss in-box packages in app.asar. Retry those exact imports
 // from the bundled CLI's own resolution anchor; do not replace any plugins.
 import { registerHooks } from 'node:module'
@@ -20,4 +20,4 @@ registerHooks({ resolve(specifier, context, next) {
 } })
 
 const { runDesktopCli } = await import(pathToFileURL(join(runtime, 'node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')))
-await runDesktopCli(runtime, join(resources, 'runtime'))
+await runDesktopCli(join(resources, 'runtime'))

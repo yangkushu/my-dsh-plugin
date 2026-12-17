@@ -31,8 +31,7 @@ async function probe(ctx) {
   const scope = scopeParentOf(scopeOf(agent.ctx))
   const search = ctx.tools.get('web_search', agent)
   assert.ok(search)
-  const describe = () => ctx.tools.selectExecutor(agent)
-    .describe(ctx.tools.definitions(agent)).schemas.map(({ name }) => name).sort()
+  const describe = () => ctx.tools.getAll(agent).map(({ name }) => name).sort()
   assert.deepEqual(describe(), ['glob', 'grep', 'read', 'web_search'])
 
   // macOS may finish FSEvents registration just after Chokidar signals ready.
@@ -48,15 +47,8 @@ async function probe(ctx) {
 
   assert.equal(ctx.agents.get(agent.id), agent)
   assert.equal(scopeParentOf(scopeOf(agent.ctx)), scope)
-  assert.equal(ctx.tools.get('web_search', agent), search)
+  assert.equal(ctx.tools.get('web_search', agent), undefined)
   assert.deepEqual(describe(), ['glob', 'grep', 'read'])
-  const admitted = await ctx.tools.resolve({ agent, modelSelection: agent.model.current(), signal: new AbortController().signal })
-  try {
-    assert.deepEqual([...admitted.view(agent).keys()].filter((name) => ['glob', 'grep', 'read'].includes(name)).sort(),
-      ['glob', 'grep', 'read'])
-  } finally {
-    admitted.dispose()
-  }
 }
 
 export function apply(ctx) {

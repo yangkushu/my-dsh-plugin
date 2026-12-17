@@ -1,9 +1,6 @@
 - insert:
     - id: deepsearch-host
       name: '@local/dsh-deepsearch'
-      # Device-specific optional settings belong in the user's profile patch,
-      # e.g. `llamaCpp: {provider, model, endpoint}` for a loopback llama.cpp
-      # route that can enforce JSON Schema. See README > 本地 llama.cpp.
     - id: preset-deepsearch
       name: '@deepseek-ai/dsh-agent-preset'
       config:

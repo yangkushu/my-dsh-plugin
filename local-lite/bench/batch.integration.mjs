@@ -20,6 +20,12 @@ const routing = {
     content: '{"queue":"tabular-v2","limit":3,"backoffMs":750}' }, answer: '已创建。' },
 }
 
+function messageText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content.filter((block) => block.type === 'text').map((block) => block.text).join('')
+}
+
 test('bundled DSH runs real tools and grades the local model × preset matrix', { timeout: 60000 }, async () => {
   const requests = []
   const errors = []
@@ -38,7 +44,7 @@ test('bundled DSH runs real tools and grades the local model × preset matrix', 
       assert.equal(req.headers.authorization, 'Bearer ollama')
       assert.equal(body.max_tokens, 8192)
       const item = Object.values(routing).find(({ marker }) => body.messages.some(({ content }) =>
-        typeof content === 'string' && content.includes(marker)))
+        messageText(content).includes(marker)))
       assert.ok(item, 'only the main benchmark tasks should reach the server')
       const result = body.messages.findLast(({ role }) => role === 'tool')
       const names = body.tools.map(({ function: fn }) => fn.name).toSorted()

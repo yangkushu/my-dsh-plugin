@@ -70,11 +70,25 @@ export function evidencePacket(records) {
   return JSON.stringify({ kind: 'deepsearch-evidence', sources: records.map(({ id, title, excerpt }) => ({ id, title, excerpt })) })
 }
 
+// Chatty models often wrap the decision in prose. Candidate extraction only
+// widens what is parsed; readDecision still enforces status, IDs and budgets.
 function parseDraft(text) {
   if (!text || text.length > MAX_DRAFT) return undefined
   const raw = text.trim()
+  const candidates = [raw]
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/iu.exec(raw)
-  try { return JSON.parse(fenced?.[1] ?? raw) } catch { return undefined }
+  if (fenced) candidates.push(fenced[1])
+  for (const match of raw.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```/giu)) candidates.push(match[1])
+  const first = raw.indexOf('{')
+  const last = raw.lastIndexOf('}')
+  if (first !== -1 && last > first) candidates.push(raw.slice(first, last + 1))
+  for (const candidate of candidates) {
+    try {
+      const value = JSON.parse(candidate.trim())
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    } catch { /* try the next candidate */ }
+  }
+  return undefined
 }
 
 export function eligibleEvidence(records, question) {
@@ -94,6 +108,35 @@ export function decisionSchema(ids, maxQueries) {
     queries: { type: 'array', items: { type: 'string', minLength: 1, maxLength: MAX_FOLLOWUP_QUERY }, minItems: 1, maxItems: maxQueries },
   }))
   return variants.length === 1 ? variants[0] : { oneOf: variants }
+}
+
+/**
+ * One-tool structured channel through DSH. Tool arguments are the only reliable
+ * schema signal available to every OpenAI-compatible route; response_format is
+ * dropped by DSH's adapter. The schema stays permissive (status/evidence/queries)
+ * because providers validate tool arguments with different engines; readDecision
+ * still rejects inconsistent combinations.
+ */
+export function decisionTool(ids, maxQueries) {
+  const status = ['insufficient']
+  if (ids.length) status.push('supported')
+  if (maxQueries) status.push('continue')
+  return {
+    name: 'submit_decision',
+    description: '提交本次网页调查的检索决定。只调用这个工具，不要输出普通文本。',
+    parameters: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: status, description: 'supported=证据足够；continue=需要继续搜索；insufficient=证据不足且不再搜索' },
+        ...(ids.length ? { evidence: { type: 'array', items: { type: 'string', enum: ids },
+          minItems: 1, maxItems: Math.min(3, ids.length), description: '直接支持结论的来源编号' } } : {}),
+        ...(maxQueries ? { queries: { type: 'array', items: { type: 'string', minLength: 1, maxLength: MAX_FOLLOWUP_QUERY },
+          minItems: 1, maxItems: maxQueries, description: '新的、不重复的公开查询' } } : {}),
+      },
+      required: ['status'],
+      additionalProperties: false,
+    },
+  }
 }
 
 /** This is an extractive gate, not a truth or freshness oracle for arbitrary pages. */

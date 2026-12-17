@@ -14,8 +14,6 @@ const run = promisify(execFile)
 const source = fileURLToPath(new URL('.', import.meta.url))
 const bootstrap = fileURLToPath(new URL('./desktop-bootstrap.mjs', import.meta.url))
 const q = '请调查当前正式版的默认缓存时长。'
-const verdict = (id) => JSON.stringify({ status: 'supported', evidence: [id] })
-const continueWith = (...queries) => JSON.stringify({ status: 'continue', queries })
 const refinements = ['正式版官方规格 默认缓存时长', '稳定版 发布说明 缓存保留设置']
 const disabled = [
   'hmr', 'tool-web', 'web-search-deepseek', 'web-deepseek-api', 'web-fetch-http', 'llm-deepseek',
@@ -34,7 +32,7 @@ test('deepsearch uses actual DSH tool admission, bounded calls and extractive ou
   const fakeHome = join(root, 'home')
   const temp = join(root, 'temp')
   await Promise.all([bundle, fakeHome, temp].map((dir) => mkdir(dir, { recursive: true })))
-  for (const name of ['package.json', 'index.js', 'preset.js', 'research.mjs', 'llama.mjs', 'cordis.patch.yml']) {
+  for (const name of ['package.json', 'index.js', 'preset.js', 'research.mjs', 'cordis.patch.yml']) {
     await copyFile(join(source, name), join(bundle, name))
   }
   const hook = join(profile, 'deepsearch-test.mjs')
@@ -53,9 +51,11 @@ test('deepsearch uses actual DSH tool admission, bounded calls and extractive ou
       const body = JSON.parse(Buffer.concat(read).toString())
       const last = JSON.stringify(body.messages.at(-1).content)
       const repair = last.includes('检索决定修复：')
-      // Decisions are tool-free: llama.cpp rejects tools plus JSON Schema, and
-      // DSH's OpenAI adapter drops response_format anyway.
-      assert.equal('tools' in body, false, 'decision requests must not carry tools')
+      // The decision request carries exactly one schema tool; text fallback
+      // (no tools) only happens after a failed tool request, which this stub
+      // never produces.
+      assert.deepEqual(body.tools.map((row) => row.function.name), ['submit_decision'])
+      assert.equal('response_format' in body, false)
       assert.equal(body.messages[0].role, 'system')
       assert.match(String(body.messages[0].content), /证据审查员/u)
       if (repair) {
@@ -68,30 +68,36 @@ test('deepsearch uses actual DSH tool admission, bounded calls and extractive ou
       }
       assert.ok(JSON.stringify(body.messages).includes(q))
       requests.push({ repair, round })
-      let answer
-      if (scenario === 'budget') answer = continueWith(`继续核实第 ${round} 版官方规范`, `继续独立来源第 ${round} 版缓存说明`)
-      else if (scenario === 'duplicate') answer = continueWith(q, ` ${q} `)
-      else if (scenario === 'later-search-failed') answer = continueWith(...refinements)
-      else if (['refine', 'empty-recovered'].includes(scenario) && round === 1) answer = continueWith(...refinements)
-      else if (['unresolved', 'empty'].includes(scenario)) answer = '{"status":"insufficient"}'
-      else if (scenario === 'forged') answer = verdict('R9S9')
-      else if (scenario === 'title-only') answer = verdict('R1S1')
-      else if (scenario === 'repair-json') answer = repair ? verdict('R1S1') : '非 JSON 草稿'
-      else if (scenario === 'repair-query' && round === 1) answer = repair ? continueWith(...refinements) : continueWith(q)
-      else if (scenario === 'repair-once') answer = repair ? continueWith(...refinements) : '无效决策'
-      else answer = verdict(`R${round}S1`)
-      if (repair && ['repair-json', 'repair-once'].includes(scenario)) assert.match(last, /没有输出可解析的 JSON 对象/u)
+      const tool = body.tools[0].function
+      let decision
+      if (scenario === 'budget') decision = { status: 'continue', queries: [`继续核实第 ${round} 版官方规范`, `继续独立来源第 ${round} 版缓存说明`] }
+      else if (scenario === 'duplicate') decision = { status: 'continue', queries: [q, ` ${q} `] }
+      else if (scenario === 'later-search-failed') decision = { status: 'continue', queries: refinements }
+      else if (['refine', 'empty-recovered'].includes(scenario) && round === 1) decision = { status: 'continue', queries: refinements }
+      else if (['unresolved', 'empty'].includes(scenario)) decision = { status: 'insufficient' }
+      else if (scenario === 'forged') decision = { status: 'supported', evidence: ['R9S9'] }
+      else if (scenario === 'title-only') decision = { status: 'supported', evidence: ['R1S1'] }
+      else if (scenario === 'repair-json') decision = repair
+        ? { status: 'supported', evidence: ['R1S1'] } : '非 JSON 草稿'
+      else if (scenario === 'repair-once') decision = repair
+        ? { status: 'continue', queries: refinements } : '非 JSON 草稿'
+      else if (scenario === 'repair-query' && round === 1) decision = repair
+        ? { status: 'continue', queries: refinements } : { status: 'continue', queries: [q] }
+      else decision = { status: 'supported', evidence: [`R${round}S1`] }
       if (repair && ['forged', 'title-only'].includes(scenario)) assert.match(last, /引用编号无效/u)
       if (repair && ['duplicate', 'repair-query'].includes(scenario)) assert.match(last, /续搜查询不合规/u)
       if (repair && scenario === 'model-tool') assert.match(last, /模型直接调用了工具/u)
-      const toolAttempt = scenario === 'model-tool'
-      const delta = toolAttempt ? { tool_calls: [{ index: 0, id: 'bad_read', type: 'function',
-        function: { name: 'read', arguments: '{"file_path":"secret.txt"}' } }] } : { content: answer }
+      // A wrong tool, or plain prose, must be repaired rather than forwarded.
+      const emitTool = scenario === 'model-tool'
+        ? { name: 'read', arguments: '{"file_path":"secret.txt"}' }
+        : typeof decision === 'string' ? undefined : { name: 'submit_decision', arguments: JSON.stringify(decision) }
+      const delta = emitTool ? { tool_calls: [{ index: 0, id: `call_${round}`, type: 'function',
+        function: emitTool }] } : { content: typeof decision === 'string' ? decision : '' }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const chunk = (piece, reason) => ({ id: 'offline-model', object: 'chat.completion.chunk', created: 1, model: 'fixture',
         choices: [{ index: 0, delta: piece, finish_reason: reason }] })
       res.write(`data: ${JSON.stringify(chunk({ role: 'assistant', ...delta }, null))}\n\n`)
-      res.write(`data: ${JSON.stringify(chunk({}, toolAttempt ? 'tool_calls' : 'stop'))}\n\n`)
+      res.write(`data: ${JSON.stringify(chunk({}, emitTool ? 'tool_calls' : 'stop'))}\n\n`)
       res.end('data: [DONE]\n\n')
     } catch (error) {
       errors.push(error)
@@ -117,9 +123,9 @@ test('deepsearch uses actual DSH tool admission, bounded calls and extractive ou
       { id: 'deepsearch-test', name: pathToFileURL(hook).href },
     ] },
   ]
-  await writeFile(patch, rows.map((row) => `- ${JSON.stringify(row)}\n`).join('') +
+  const basePatch = rows.map((row) => `- ${JSON.stringify(row)}\n`).join('') +
     '- id: headless-runner\n  inject: [headlessStartup, deepsearchTestReady]\n' +
-    await readFile(join(bundle, 'cordis.patch.yml'), 'utf8'))
+    await readFile(join(bundle, 'cordis.patch.yml'), 'utf8')
 
   for (const [name, rounds, queries, modelCalls, success] of [
     ['single', 1, 1, 1, true], ['refine', 2, 3, 2, true], ['empty-recovered', 2, 3, 2, true],
@@ -133,6 +139,7 @@ test('deepsearch uses actual DSH tool admission, bounded calls and extractive ou
     scenario = name
     requests = []
     round = 0
+    await writeFile(patch, basePatch)
     const trace = join(root, `${name}.jsonl`)
     await writeFile(trace, '')
     const { stdout } = await run(join(app, 'Contents/MacOS/DeepSeek Harness'), [
@@ -161,7 +168,7 @@ test('deepsearch uses actual DSH tool admission, bounded calls and extractive ou
     if (name === 'duplicate') assert.match(final.text, /续搜查询不合规/u)
     if (name === 'repair-once') assert.match(final.text, /没有输出可解析的 JSON/u)
     if (['forged', 'title-only'].includes(name)) assert.match(final.text, /修复后仍引用编号无效/u)
-    if (['duplicate', 'forged', 'model-tool', 'title-only', 'unresolved', 'later-search-failed'].includes(name)) {
+    if (['duplicate', 'forged', 'model-tool', 'title-only', 'unresolved', 'later-search-failed'] .includes(name)) {
       assert.match(final.text, /候选来源.*未核实/u)
       assert.match(final.text, /https:\/\/docs\.example\/official/u)
     }

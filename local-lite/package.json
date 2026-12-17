@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "A lightweight Agent preset with read-only file tools and web search for DeepSeek Harness Desktop.",
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
   "exports": {
     ".": "./index.js",
     "./preset": "./preset.js",
@@ -13,12 +16,11 @@
   "files": ["index.js", "preset.js", "policy.mjs", "cordis.patch.yml", "locale/*.json", "icon.svg"],
   "scripts": { "test": "node --test" },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.1.0",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-scope": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-web": "0.2.2-rc.1"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-web": "0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.2"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" }

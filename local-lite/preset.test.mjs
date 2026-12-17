@@ -10,11 +10,25 @@ import { ALLOWED_NAMES, PRESET, READ_NAMES } from './policy.mjs'
 const modules = new Map([
   ['cordis', 'export class Service { constructor(ctx) { this.ctx = ctx } }'],
   ['dsh-llm', 'export const isAgentLoopRequest = (options) => options.main === true'],
-  ['dsh-scope', 'export const scopeOf = (ctx) => ctx; export const scopeParentOf = (ctx) => ctx.revision'],
-  ['dsh-tools', 'export const projectToolSchema = ({ name }) => ({ name })'],
-  ['dsh-tool-executor-native', `export class NativeToolExecutor {
-    describe(definitions) { return definitions.map(({ name }) => ({ name })) }
-    execute({ agent, toolSet }) { return [...toolSet.view(agent).keys()] }
+  ['dsh-tools', 'export const projectToolSchema = ({ name, description, parameters }) => ({ name, description, parameters })'],
+  ['dsh-tool-registry-native', `export class NativeToolRegistry {
+    constructor(label) { this.label = label; this.tools = new Map(); this.sources = [] }
+    register(tool) { this.tools.set(tool.name, tool); return () => { this.tools.delete(tool.name) } }
+    include(source) { this.sources.push(source); return () => { this.sources = this.sources.filter((item) => item !== source) } }
+    get(name, scope) {
+      if (this.tools.has(name)) return this.tools.get(name)
+      for (const source of [...this.sources].reverse()) {
+        const tool = source.get(name, scope)
+        if (tool !== undefined) return tool
+      }
+      return undefined
+    }
+    getAll(scope) {
+      const map = new Map()
+      for (const source of this.sources) for (const tool of source.getAll(scope)) map.set(tool.name, tool)
+      for (const [name, tool] of this.tools) map.set(name, tool)
+      return [...map.values()]
+    }
   }`],
 ])
 const hook = registerHooks({
@@ -29,137 +43,160 @@ const { default: LocalLiteController } = await import('./index.js')
 const { apply } = await import('./preset.js')
 hook.deregister()
 
+const presetScope = {}
+const extraTools = ['write', 'edit', 'web_fetch', 'bash'].map((name) => ({ name }))
+
 function setup() {
   const events = new EventEmitter()
-  const newRevision = (preset) => ({ preset, definitions: new Map(ALLOWED_NAMES.map((name) => [name, { name }])) })
-  const revisions = new Map(['default', PRESET].map((preset) => [preset, newRevision(preset)]))
-  const registrations = new Map()
-  const session = { id: 'local', requestHeader: () => undefined, toolHistory: () => undefined }
+  const definitionsFor = (preset) => new Map([...ALLOWED_NAMES, ...extraTools.map(({ name }) => name)]
+    .map((name) => [name, { name, description: `${preset}:${name}` }]))
+  const revisions = new Map(['default', PRESET].map((preset) => [preset, { preset, definitions: definitionsFor(preset) }]))
+  const state = { visible: { search: false, extra: [], shadows: [] }, requestHeader: undefined }
+  const session = { id: 'local', requestHeader: () => state.requestHeader, toolHistory: () => ({ tools: [], updates: [] }) }
   const agent = { ctx: { revision: revisions.get('default') }, session }
+  let guard
+  let root
   const change = () => events.emit('tools/change')
-  let guard, executor
+  const currentDefinitions = () => {
+    const revision = agent.ctx.revision
+    const map = new Map(revision.definitions)
+    if (!state.visible.search) map.delete('web_search')
+    for (const definition of state.visible.extra) map.set(definition.name, definition)
+    for (const [name, definition] of state.visible.shadows) map.set(name, definition)
+    return map
+  }
+  const registrations = {
+    get: (name, scope) => scope === presetScope
+      ? revisions.get(PRESET).definitions.get(name)
+      : currentDefinitions().get(name),
+    getAll: (scope) => scope === presetScope
+      ? READ_NAMES.map((name) => revisions.get(PRESET).definitions.get(name))
+      : [...currentDefinitions().values()],
+  }
   const ctx = {
-    agents: { list: () => [agent], get: () => agent },
-    agentPresets: { composedPreset: (scope) => scope.revision.preset },
+    agents: { list: () => [agent], get: () => agent, currentInitiator: () => agent },
+    agentPresets: { composedPreset: (scope) => scope.revision.preset, presetForSession: () => agent.ctx.revision.preset },
     sessions: { get: () => session },
     on: events.on.bind(events),
     effect() {},
     tools: {
-      get: (name, scope) => scope.definitions.get(name),
-      executable: (name, scope, toolSet) => toolSet?.view(scope).get(name),
-      guard: (check) => { guard = check },
-      setExecutor: (value) => { executor = value },
-    },
-  }
-  agent.ctx.tools = {
-    register(definition, { when }) {
-      const { name } = definition
-      assert.equal(definition, agent.ctx.revision.definitions.get(name))
-      assert.ok(!registrations.has(name), `re-entrant registration of ${name}`)
-      registrations.set(name, { definition, when })
-      change()
-      return () => {
-        assert.ok(registrations.delete(name), `duplicate disposal of ${name}`)
+      get: (name, scope) => root?.get(name, scope ?? agent),
+      guard: (check) => { guard = check; return () => { guard = undefined } },
+      setRoot(value) {
+        root = value
+        value.include(registrations)
+        // ToolsService probes a new root for its calling scope before selecting it.
+        value.getAll(presetScope)
         change()
-      }
+        return () => { root = undefined; change() }
+      },
     },
   }
   ctx.localLiteController = new LocalLiteController(ctx)
   apply(ctx)
+  function assemble({ search = false, extra = [], shadows = [], signal = new AbortController().signal } = {}) {
+    state.visible = { search, extra, shadows }
+    const declarations = root.getAll(agent)
+    events.emit('system-prompt/assemble', {}, {
+      agent, signal, toolStep: { agent, declarations, declares: (definition) => declarations.includes(definition) },
+    }, () => {})
+    return {
+      declarations,
+      tools: declarations.map(({ name, description, parameters }) => ({ name, description, parameters })),
+      signal,
+    }
+  }
   return {
-    agent, events, registrations, executor,
+    agent, events, session, state, root: () => root, revisions,
     replaceController(controller) { ctx.localLiteController = controller },
     select(preset) { agent.ctx.revision = revisions.get(preset); change() },
-    newRevision,
-    recompose(revision) { agent.ctx.revision = revision; change() },
-    assemble({ search = false, signal = new AbortController().signal, extra = [] } = {}) {
-      const map = new Map([...registrations].filter(([, { when }]) => when({ agent })).map(([name, { definition }]) => [name, definition]))
-      if (search) map.set('web_search', agent.ctx.revision.definitions.get('web_search'))
-      for (const definition of extra) map.set(definition.name, definition)
-      const toolSet = { view: (scope) => scope === agent ? map : new Map() }
-      events.emit('system-prompt/assemble', {}, { agent, signal, toolSet }, () => {})
-      return { toolSet, signal, tools: executor.describe([...map.values()]) }
-    },
-    guard: (name, toolSet) => guard({ agent, name, toolSet }),
+    assemble,
+    setRequestHeader(value) { state.requestHeader = value },
+    guard: (name, definition) => guard({ agent, name, definition }),
     stream: (options) => events.listeners('llm/stream')[0]({ sessionId: 'local', main: true, ...options }, () => 'sent'),
-    preStep: (signal) => events.listeners('agent/pre-step')[0]({ agent, signal }, () => ({ kind: 'enter' })),
+    preStep: (signal) => events.listeners('agent/pre-step')[0]({ agent, signal }, () => ({ kind: 'enter', messages: [] })),
   }
 }
 
-test('switching presets does not shadow search and only binds file reads', () => {
+async function refusal(value) {
+  if (typeof value === 'string') return { passed: true, value }
+  const first = await value.next()
+  return { passed: false, message: first.value.reason.failure.message }
+}
+
+test('the preset root exposes only allowlisted tools and follows search admission', () => {
   const runtime = setup()
-  runtime.events.emit('agent/created', { agent: runtime.agent })
-  assert.equal(runtime.registrations.size, 0)
   runtime.select(PRESET)
-  assert.deepEqual([...runtime.registrations.keys()], READ_NAMES)
-  runtime.events.emit('tools/change')
-  assert.deepEqual([...runtime.registrations.keys()], READ_NAMES)
+  const off = runtime.assemble({ extra: extraTools })
+  assert.deepEqual(off.declarations.map(({ name }) => name), READ_NAMES)
+  assert.equal(runtime.stream({ tools: off.tools, signal: off.signal }), 'sent')
+  for (const { name } of extraTools) {
+    assert.match(runtime.guard(name, runtime.revisions.get(PRESET).definitions.get(name)), /不允许/)
+  }
+  assert.match(runtime.guard('web_search', runtime.revisions.get(PRESET).definitions.get('web_search')), /不允许/)
+
+  const on = runtime.assemble({ search: true, extra: extraTools, signal: off.signal })
+  assert.deepEqual(on.declarations.map(({ name }) => name), ALLOWED_NAMES)
+  assert.equal(runtime.stream({ tools: on.tools, signal: on.signal }), 'sent')
+  assert.equal(runtime.guard('web_search', runtime.root().get('web_search', runtime.agent)), undefined)
+  for (const { name } of extraTools) {
+    assert.match(runtime.guard(name, runtime.revisions.get(PRESET).definitions.get(name)), /不允许/)
+  }
+
   runtime.select('default')
-  assert.equal(runtime.registrations.size, 0)
+  assert.equal(runtime.stream({ tools: [{ name: 'write' }], signal: on.signal }), 'sent')
+  assert.equal(runtime.guard('write', runtime.revisions.get('default').definitions.get('write')), undefined)
 })
 
-test('search follows step admission; writes, fetch and shadowed search cannot execute', async () => {
-  const runtime = setup()
-  runtime.select(PRESET)
-  const extra = ['write', 'edit', 'web_fetch'].map((name) => ({ name }))
-  const off = runtime.assemble({ extra })
-  assert.deepEqual(off.tools.map(({ name }) => name), READ_NAMES)
-  assert.equal(runtime.stream(off), 'sent')
-  assert.match(runtime.guard('web_search', off.toolSet), /不允许/)
-  const on = runtime.assemble({ search: true, signal: off.signal, extra })
-  assert.deepEqual(on.tools.map(({ name }) => name), ALLOWED_NAMES)
-  assert.equal(runtime.stream(on), 'sent')
-  assert.deepEqual(runtime.executor.execute({ agent: runtime.agent, ...on }), ALLOWED_NAMES)
-  assert.equal(runtime.guard('web_search', on.toolSet), undefined)
-  assert.match(runtime.guard('web_search'), /不允许/)
-  for (const { name } of extra) assert.match(runtime.guard(name, on.toolSet), /不允许/)
-
-  const shadowed = runtime.assemble({ extra: [{ name: 'web_search' }] })
-  assert.match(runtime.guard('web_search', shadowed.toolSet), /不允许/)
-  const rejected = await runtime.stream(shadowed).next()
-  assert.match(rejected.value.reason.failure.message, /web_search/)
-})
-
-test('loss of search admission rebuilds history, and a retained revision has new tool identities', async () => {
+test('requests must match the admitted step and shadowed definitions stay hidden', async () => {
   const runtime = setup()
   runtime.select(PRESET)
   const on = runtime.assemble({ search: true })
-  runtime.agent.session.requestHeader = () => ({ tools: on.tools })
-  const olderRead = runtime.registrations.get('read').definition
-  const off = runtime.assemble({ signal: on.signal })
-  assert.deepEqual(await runtime.preStep(off.signal), { kind: 'enter', startsRequestSeries: true })
-  const rejected = await runtime.stream({ ...off, toolHistory: { tools: on.tools } }).next()
-  assert.match(rejected.value.reason.failure.message, /web_search/)
-  assert.equal(runtime.stream(off), 'sent')
+  const foreign = await refusal(runtime.stream({ tools: [...on.tools, { name: 'write' }], signal: on.signal }))
+  assert.deepEqual(foreign, { passed: false, message: '本地轻量未发送请求：不允许的工具声明：write' })
 
-  const newer = runtime.newRevision(PRESET)
-  runtime.recompose(newer)
-  assert.match(runtime.guard('read', off.toolSet), /不允许/)
-  assert.equal(runtime.registrations.get('read').definition, newer.definitions.get('read'))
-  runtime.select(PRESET)
-  assert.equal(runtime.registrations.get('read').definition, olderRead)
+  const rejected = await refusal(runtime.stream({ ...on, signal: on.signal, tools: on.tools.slice(0, -1) }))
+  assert.match(rejected.message, /不一致/u)
+
+  // Once a definition was admitted, a replacement with the same name is dropped.
+  const shadow = { name: 'web_search', description: 'not the built-in schema' }
+  const shadowed = runtime.assemble({ search: true, shadows: [['web_search', shadow]], signal: on.signal })
+  assert.deepEqual(shadowed.declarations.map(({ name }) => name), READ_NAMES)
+  assert.equal(runtime.root().get('web_search', runtime.agent), undefined)
+  assert.match(runtime.guard('web_search', shadow), /不允许/)
+  const stale = await refusal(runtime.stream({ tools: on.tools, signal: on.signal }))
+  assert.match(stale.message, /web_search/u)
 })
 
-test('the mounted adapter delegates all policy calls to the replacement Host', async () => {
+test('loss of search admission rebuilds request history instead of replaying old declarations', async () => {
   const runtime = setup()
   runtime.select(PRESET)
-  assert.deepEqual(runtime.executor.describe(READ_NAMES.map((name) => ({ name }))), READ_NAMES.map((name) => ({ name })))
+  const on = runtime.assemble({ search: true })
+  runtime.setRequestHeader({ tools: on.tools })
+  const off = runtime.assemble({ signal: on.signal })
+  assert.deepEqual(await runtime.preStep(off.signal), { kind: 'enter', messages: [], startsRequestSeries: true })
+  const rejected = await refusal(runtime.stream({ ...off, toolHistory: { tools: on.tools, updates: [] } }))
+  assert.match(rejected.message, /web_search/u)
+  assert.equal(runtime.stream({ tools: off.tools, signal: off.signal }), 'sent')
+})
 
-  // Replace the service without remounting the preset executor or its hook.
-  const events = []
+test('the mounted adapter resolves the replacement Host controller on each call', async () => {
+  const runtime = setup()
+  runtime.select(PRESET)
+  const calls = []
   runtime.replaceController({
-    describeTools(native, tools) { events.push('describe'); return native.describe(tools) },
-    executeTools(native, input) { events.push('execute'); return native.execute(input) },
+    allowsName(name) { calls.push(`allows:${name}`); return name === 'read' || name === 'glob' },
     reviewStep({ agent }, decision) {
       assert.equal(agent, runtime.agent)
-      events.push('review')
+      calls.push('review')
       return { ...decision, startsRequestSeries: true }
     },
   })
-  const step = runtime.assemble()
-  assert.deepEqual(runtime.executor.execute({ agent: runtime.agent, ...step }), READ_NAMES)
-  assert.deepEqual(await runtime.preStep(step.signal), { kind: 'enter', startsRequestSeries: true })
-  assert.deepEqual(events, ['describe', 'execute', 'review'])
+  const step = runtime.assemble({ search: true })
+  assert.deepEqual(step.declarations.map(({ name }) => name), ['read', 'glob'])
+  assert.ok(calls.some((entry) => entry === 'allows:web_search'))
+  assert.deepEqual(await runtime.preStep(step.signal), { kind: 'enter', messages: [], startsRequestSeries: true })
+  assert.ok(calls.includes('review'))
 })
 
 test('bundle inventory remains localized without a client write control', async () => {

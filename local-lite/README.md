@@ -15,7 +15,7 @@ DSH Desktop 的独立 Agent 预设：短系统提示词、文件只读，支持�
 
 ### 搜索凭据和用量
 
-搜索使用 DSH「插件 → 内置插件设置 → 网页搜索」中选定的后端，不单独配置。通过 DeepSeek Account 路由聊天时可使用登录凭据；本地 Ollama 等非账号路由通常需要 DSH 已配置 `DEEPSEEK_API_KEY`。所选后端报告凭据不足时，模型只会获得三个文件工具。
+搜索使用 DSH 网页搜索设置中选定的后端，不单独配置；是否可用由 DSH 按当前聊天路由和凭据判断。所选后端报告凭据不足时，模型只会获得三个文件工具。
 
 即使用本地模型，搜索查询也会发到配置的搜索服务，可能产生用量。不要把私密数据放进查询；预设的提示词会提醒模型，但不会自动过滤查询。
 
@@ -27,6 +27,8 @@ DSH Desktop 的独立 Agent 预设：短系统提示词、文件只读，支持�
 - 不额外跳过 `.env`、私钥或 `.git`；`.git` 只在 `grep` 的 VCS 排除中生效。
 
 ## 安装
+
+需要 DSH `0.3.0-rc.2` 或兼容的 `0.3.x` 版本（`engines.dsh` 为 `^0.3.0-rc.2`）。
 
 在 DSH 中安装本目录（需要 Full access 或审批）：
 
@@ -54,6 +56,6 @@ node --test
 
 ## 验证状态
 
-已通过 `plugin_manager` 以 `link` 方式安装到 Desktop 的 `desktop` profile：bundle 已启用，`local-lite-host` 与 `preset-local-lite` 两行均为 active，profile 依赖与软链已写入。
+已通过 `plugin_manager` 以 `link` 方式安装到 Desktop 的 `desktop` profile；在 DSH `0.3.0-rc.2` 下 bundle 已启用，`local-lite-host` 与 `preset-local-lite` 两行均为 active。
 
-新版已用 Desktop 随附的 DSH 运行时和本地模拟端点验证：搜索可用时声明 4 项工具，搜索执行后返回来源；搜索变为不可用时恢复 3 项，不重放旧搜索声明。未调用真实搜索服务或真实模型；Desktop 界面待重启后验收。
+已用 Desktop 随附的 DSH 运行时、临时 profile、本地模拟端点与本地模拟模型验证：文件工具只读，批跑在无搜索时声明 3 项工具；保存策略后同一 Agent 立即从 4 项降为 3 项，不重放旧搜索声明。未调用真实搜索服务或真实模型；Desktop 界面待验收。

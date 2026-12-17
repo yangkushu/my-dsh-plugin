@@ -1,6 +1,5 @@
 import { Service } from '@deepseek-ai/cordis'
 import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import { ALLOWED_NAMES, PRESET, READ_NAMES, requestViolation } from './policy.mjs'
 
@@ -20,33 +19,23 @@ function refused(reason) {
 }
 
 /**
- * Host policy: binds trusted tool definitions across retained preset revisions,
- * checks outgoing model requests, and guards actual tool execution.
+ * Host policy: captures each admitted tool step, checks outgoing model
+ * requests, and guards actual tool execution for Agents under the preset.
  */
 export default class LocalLiteController extends Service {
-  static inject = ['agents', 'agentPresets', 'llm', 'sessions', 'systemPrompt', 'tools']
+  static inject = ['agents', 'agentPresets', 'llm', 'sessions', 'tools']
 
   constructor(ctx) {
     super(ctx, 'localLiteController')
     // Plain properties: Cordis may hand callers a traced proxy, and private
     // `#fields` do not survive that indirection.
-    this.bindings = new Map()
-    this.reconciling = new WeakSet()
-    this.live = true
-    ctx.effect(() => () => {
-      this.live = false
-      for (const agent of this.bindings.keys()) this.unbind(agent)
-    })
-    const sweep = () => { for (const agent of ctx.agents.list()) this.reconcile(agent) }
-    ctx.on('agent/created', ({ agent }) => this.reconcile(agent))
-    ctx.on('agent/disposed', ({ agent }) => this.unbind(agent))
-    // Recomposition of a blank Agent emits tools/change, not agent/created.
-    ctx.on('tools/change', sweep)
-    sweep()
-    ctx.on('system-prompt/assemble', (_presentation, { agent, signal, toolSet }, next) => {
-      const record = this.bindingFor(agent)
+    this.steps = new WeakMap()
+    ctx.on('system-prompt/assemble', (_presentation, context, next) => {
+      const { agent, signal, toolStep } = context ?? {}
       // Use the loop's admission snapshot, not a second search credential check.
-      if (record && signal && toolSet) record.step = { signal, toolSet }
+      if (agent && signal && toolStep && this.isLocal(agent)) {
+        this.steps.set(agent, { signal, declarations: toolStep.declarations })
+      }
       return next()
     })
     ctx.on('llm/stream', (options, next) => {
@@ -70,31 +59,28 @@ export default class LocalLiteController extends Service {
     })
     ctx.tools.guard((exec) => {
       if (!exec.agent || !this.isLocal(exec.agent)) return undefined
-      const definition = ctx.tools.executable(exec.name, exec.agent, exec.toolSet)
-      return this.allows(definition, exec.agent) ? undefined : '本地轻量不允许调用此工具。'
+      if (!this.allows(exec.definition)) return '本地轻量不允许调用此工具。'
+      let current
+      try {
+        current = ctx.tools.get(exec.name, exec.agent)
+      } catch {
+        return '本地轻量不允许调用此工具。'
+      }
+      return current === exec.definition ? undefined : '本地轻量不允许调用此工具。'
     })
   }
 
-  describeTools(native, tools) {
-    const filtered = tools.filter((definition) => ALLOWED_NAMES.includes(definition.name))
-    // Never fall back to a wider request when a required read tool is missing.
-    if (!READ_NAMES.every((name) => filtered.some((definition) => definition.name === name))) {
-      throw new Error('本地轻量的工具策略未就绪，请在新会话中重试。')
-    }
-    return native.describe(filtered)
+  /** Names the preset may expose; read on each lookup so Host HMR can update them. */
+  allowedNames() {
+    return ALLOWED_NAMES
   }
 
-  executeTools(native, input) {
-    const { agent, toolSet } = input
-    const filtered = {
-      dispose() {}, // The driver owns the original admission token.
-      view: (scope) => {
-        if (!agent || scope !== agent || !toolSet) return new Map()
-        return new Map([...toolSet.view(scope)]
-          .filter(([, definition]) => this.allows(definition, agent)))
-      },
-    }
-    return native.execute({ ...input, toolSet: filtered })
+  allowsName(name) {
+    return ALLOWED_NAMES.includes(name)
+  }
+
+  allows(definition) {
+    return definition !== undefined && this.allowsName(definition.name)
   }
 
   reviewStep({ agent, signal }, decision) {
@@ -123,71 +109,11 @@ export default class LocalLiteController extends Service {
     return agent ? this.isLocal(agent) : this.ctx.agentPresets.presetForSession(session) === PRESET
   }
 
-  revisionFor(agent) {
-    if (!this.live || !this.isLocal(agent)) return undefined
-    return scopeParentOf(scopeOf(agent.ctx))
-  }
-
-  unbind(agent) {
-    const record = this.bindings.get(agent)
-    this.bindings.delete(agent)
-    for (const dispose of record?.disposers ?? []) dispose()
-  }
-
-  reconcile(agent) {
-    // Registering and removing tools emit tools/change synchronously. Do not
-    // start another reconciliation for this Agent while its layer is partial.
-    if (!this.live || this.reconciling.has(agent)) return
-    const revision = this.revisionFor(agent)
-    if (this.bindings.get(agent)?.revision === revision) return
-    this.reconciling.add(agent)
-    try {
-      this.unbind(agent)
-      if (revision === undefined) return
-      const definitions = new Map()
-      for (const name of ALLOWED_NAMES) {
-        const definition = this.ctx.tools.get(name, revision)
-        if (definition !== undefined) definitions.set(name, definition)
-      }
-      const missing = READ_NAMES.filter((name) => !definitions.has(name))
-      if (missing.length > 0) {
-        this.ctx.logger.warn(`local-lite: missing built-in tools: ${missing.join(', ')}`)
-        return
-      }
-      const record = { revision, definitions, disposers: [] }
-      this.bindings.set(agent, record)
-      // Bind the required read tools into the Agent as before. Leave web_search
-      // in its original scope so its built-in route/credential predicate survives.
-      for (const name of READ_NAMES) {
-        const definition = definitions.get(name)
-        record.disposers.push(agent.ctx.tools.register(definition, {
-          when: ({ agent: scopeAgent }) => this.allows(definition, scopeAgent),
-        }))
-      }
-    } catch (error) {
-      this.unbind(agent)
-      throw error
-    } finally {
-      this.reconciling.delete(agent)
-    }
-  }
-
-  bindingFor(agent) {
-    const record = this.bindings.get(agent)
-    return record?.revision === this.revisionFor(agent) ? record : undefined
-  }
-
-  /** A definition is usable only by captured identity. The step set controls admission. */
-  allows(definition, agent) {
-    const captured = this.bindingFor(agent)?.definitions.get(definition?.name)
-    return captured !== undefined && captured === definition
-  }
-
   definitionsFor(agent, signal) {
-    const step = this.bindingFor(agent)?.step
+    const step = this.steps.get(agent)
     if (!step || step.signal !== signal) return []
-    return [...step.toolSet.view(agent).values()]
-      .filter((definition) => this.allows(definition, agent))
+    return step.declarations
+      .filter((definition) => this.allows(definition))
       .map((definition) => projectToolSchema(definition, true))
   }
 }

@@ -1,6 +1,6 @@
 # 本地轻量批跑
 
-使用已安装的 **macOS DSH Desktop 0.2.2-rc.1** 随附的 headless 运行时和本机 Ollama。需要 Node.js 24.9+；不需要 Harbor、Docker、云端 API key，也不需要打开 Desktop。不会安装插件到用户 Profile，也不会改默认模型。运行命令才开始真实本地推理。
+使用已安装的 **macOS DSH Desktop 0.3.0-rc.2** 随附的 headless 运行时和本机 Ollama。需要 Node.js 24.22.3+ 或 26.13.1+；不需要 Harbor、Docker、云端 API key，也不需要打开 Desktop。不会安装插件到用户 Profile，也不会改默认模型。运行命令才开始真实本地推理。
 
 ```bash
 # 从仓库根目录执行；default 跑 R01/W01，lite 只跑 R01（两模型共 6 次）

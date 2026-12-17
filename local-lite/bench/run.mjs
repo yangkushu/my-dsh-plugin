@@ -10,7 +10,7 @@ import { jsonLines, summarize, trialMetrics } from './report.mjs'
 import { makePatch, models, maxTokens, ollama } from './profile.mjs'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
-const runtimeVersion = '0.2.2-rc.1'
+const runtimeVersion = '0.3.0-rc.2'
 const defaultApp = '/Applications/DeepSeek Harness.app'
 const modes = ['default', 'lite']
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n')
