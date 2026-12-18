@@ -30,3 +30,19 @@
               searchTimeoutMs: 60000
           - id: deepsearch-policy
             name: '@local/dsh-deepsearch/preset'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  # Match local-lite's small-window defaults; deepsearch's own
+                  # decision requests remain bounded independently.
+                  headroomTokens: 4096
+                  maxTokens: 2048
+                  retainRatio: 0.25
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
