@@ -1,0 +1,15 @@
+{
+  "name": "@local/dsh-local-pro",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A standalone engineering preset based on DSH Web Standard.",
+  "engines": { "dsh": "0.3.0-rc.3" },
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "LICENSE.upstream"],
+  "scripts": { "test": "node --test" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}
